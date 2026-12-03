@@ -90,7 +90,7 @@ async function rename() {
       showError(t("ASSETS.ALERTS.RENAME_EXISTS", { name }));
       return;
     }
-    const created = await renameAsset(client, asset.value, folderUrl, name);
+    const created = await renameAsset(asset.value, name);
     asset.value = { ...asset.value, ...created, name, modifiedDate: new Date() };
     await callParent("reload");
   } catch (e) {

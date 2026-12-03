@@ -10,6 +10,7 @@ using Microsoft.AspNetCore.Http;
 using Microsoft.AspNetCore.Http.Features;
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.AspNetCore.WebUtilities;
+using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Options;
 using Microsoft.Net.Http.Headers;
 using VirtoCommerce.AssetsModule.Core.Assets;
@@ -284,6 +285,119 @@ namespace VirtoCommerce.AssetsModule.Web.Controllers
 
             await _blobProvider.CreateFolderAsync(folder);
             return NoContent();
+        }
+
+        /// <summary>
+        /// Rename a blob within its own folder
+        /// </summary>
+        /// <param name="request">The blob url and its new file name</param>
+        /// <param name="logger">Records a failed copy or delete; the response carries no server paths</param>
+        /// <returns>The renamed blob</returns>
+        [HttpPost]
+        [Route("rename")]
+        [Authorize(PlatformConstants.Security.Permissions.AssetUpdate)]
+        [ProducesResponseType(StatusCodes.Status400BadRequest)]
+        [ProducesResponseType(StatusCodes.Status404NotFound)]
+        [ProducesResponseType(StatusCodes.Status409Conflict)]
+        public async Task<ActionResult<BlobInfo>> RenameBlobAsync([FromBody] BlobRenameRequest request, [FromServices] ILogger<AssetsController> logger)
+        {
+            if (request is null)
+            {
+                return BadRequest(new { Message = "The rename request is empty." });
+            }
+
+            var validation = await new BlobRenameRequestValidator().ValidateAsync(request);
+            if (!validation.IsValid)
+            {
+                return BadRequest(new
+                {
+                    Message = string.Join(" ", validation.Errors.Select(x => x.ErrorMessage)),
+                    Errors = validation.Errors
+                });
+            }
+
+            var folderEnd = request.Url.LastIndexOf('/');
+            var folderUrl = folderEnd < 0 ? "" : request.Url[..folderEnd];
+            var renamedUrl = UrlHelpers.Combine(folderUrl, Uri.EscapeDataString(request.NewName));
+
+            try
+            {
+                if (await _blobProvider.GetBlobInfoAsync(request.Url) is null)
+                {
+                    return NotFound(new { Message = $"Blob '{request.Url}' is not found." });
+                }
+
+                // A folder of that name counts too: the file-system provider checks files only, and a write onto a
+                // folder fails.
+                var siblings = await _blobProvider.SearchAsync(folderUrl, null);
+                if (await _blobProvider.GetBlobInfoAsync(renamedUrl) is not null ||
+                    siblings?.Results?.Any(x => string.Equals(x.Name, request.NewName, StringComparison.OrdinalIgnoreCase)) == true)
+                {
+                    return Conflict(new { Message = $"A file or folder named '{request.NewName}' already exists in this folder." });
+                }
+
+                // A copy and a delete of exactly this blob, not MoveAsyncPublic: the Azure provider moves every blob
+                // whose name starts with the source path, and the file-system provider does not confine a move to its
+                // root. The source is deleted only once the copy is complete.
+                var targetOpened = false;
+                try
+                {
+                    await using var source = await _blobProvider.OpenReadAsync(request.Url);
+                    await using var target = await _blobProvider.OpenWriteAsync(renamedUrl);
+                    targetOpened = true;
+                    await source.CopyToAsync(target);
+                }
+                catch (Exception ex) when (ex is not PlatformException || targetOpened)
+                {
+                    logger.LogError(ex, "Blob {Url} could not be copied to {RenamedUrl}", request.Url, renamedUrl);
+
+                    // Only what this request wrote: removing a path it never opened could delete someone else's blob,
+                    // and on the file system a folder of that name with everything in it.
+                    if (targetOpened)
+                    {
+                        await RemoveQuietlyAsync(renamedUrl, logger);
+                    }
+
+                    return StatusCode(StatusCodes.Status500InternalServerError, new { Message = $"The file could not be copied as '{request.NewName}'. The original is unchanged." });
+                }
+
+                try
+                {
+                    await _blobProvider.RemoveAsync([request.Url]);
+                }
+                catch (Exception ex)
+                {
+                    logger.LogError(ex, "Blob {Url} was copied to {RenamedUrl} but could not be removed", request.Url, renamedUrl);
+
+                    return StatusCode(StatusCodes.Status500InternalServerError, new { Message = $"The file was copied as '{request.NewName}', but the original could not be removed." });
+                }
+
+                var renamed = await _blobProvider.GetBlobInfoAsync(renamedUrl);
+                if (renamed is null)
+                {
+                    renamed = AbstractTypeFactory<BlobInfo>.TryCreateInstance();
+                    renamed.Name = request.NewName;
+                    renamed.Url = renamedUrl;
+                }
+
+                return Ok(renamed);
+            }
+            catch (PlatformException exc)
+            {
+                return new ObjectResult(new { exc.Message }) { StatusCode = StatusCodes.Status405MethodNotAllowed };
+            }
+        }
+
+        private async Task RemoveQuietlyAsync(string url, ILogger logger)
+        {
+            try
+            {
+                await _blobProvider.RemoveAsync([url]);
+            }
+            catch (Exception ex)
+            {
+                logger.LogWarning(ex, "Partial copy {Url} could not be removed", url);
+            }
         }
     }
 }
