@@ -14,6 +14,7 @@ using Microsoft.Extensions.Options;
 using Microsoft.Net.Http.Headers;
 using VirtoCommerce.AssetsModule.Core.Assets;
 using VirtoCommerce.AssetsModule.Web.Helpers;
+using VirtoCommerce.AssetsModule.Web.Http;
 using VirtoCommerce.AssetsModule.Web.Validators;
 using VirtoCommerce.Platform.Core;
 using VirtoCommerce.Platform.Core.Common;
@@ -167,7 +168,7 @@ namespace VirtoCommerce.AssetsModule.Web.Controllers
                 {
                     var fileName = name ?? HttpUtility.UrlDecode(Path.GetFileName(url));
                     var fileUrl = UrlHelpers.Combine(folderUrl ?? "", Uri.EscapeDataString(fileName));
-                    var client = _httpClientFactory.CreateClient();
+                    var client = _httpClientFactory.CreateClient(PublicAddressHttpClient.Name);
                     await using var remoteStream = await client.GetStreamAsync(url);
                     await using var blobStream = await _blobProvider.OpenWriteAsync(fileUrl);
 
@@ -212,7 +213,8 @@ namespace VirtoCommerce.AssetsModule.Web.Controllers
             }
             catch (HttpRequestException ex)
             {
-                return new ObjectResult(new { ex.Message }) { StatusCode = (int)ex.StatusCode };
+                // A refused or failed connection carries no status code.
+                return new ObjectResult(new { ex.Message }) { StatusCode = (int?)ex.StatusCode ?? StatusCodes.Status400BadRequest };
             }
             catch (PlatformException exc)
             {
