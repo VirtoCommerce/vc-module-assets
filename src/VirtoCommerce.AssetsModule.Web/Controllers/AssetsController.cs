@@ -13,7 +13,9 @@ using Microsoft.AspNetCore.WebUtilities;
 using Microsoft.Extensions.Options;
 using Microsoft.Net.Http.Headers;
 using VirtoCommerce.AssetsModule.Core.Assets;
+using VirtoCommerce.AssetsModule.Core.Services;
 using VirtoCommerce.AssetsModule.Web.Helpers;
+using VirtoCommerce.AssetsModule.Web.Http;
 using VirtoCommerce.AssetsModule.Web.Validators;
 using VirtoCommerce.Platform.Core;
 using VirtoCommerce.Platform.Core.Common;
@@ -167,7 +169,7 @@ namespace VirtoCommerce.AssetsModule.Web.Controllers
                 {
                     var fileName = name ?? HttpUtility.UrlDecode(Path.GetFileName(url));
                     var fileUrl = UrlHelpers.Combine(folderUrl ?? "", Uri.EscapeDataString(fileName));
-                    var client = _httpClientFactory.CreateClient();
+                    var client = _httpClientFactory.CreateClient(PublicAddressHttpClient.Name);
                     await using var remoteStream = await client.GetStreamAsync(url);
                     await using var blobStream = await _blobProvider.OpenWriteAsync(fileUrl);
 
@@ -212,7 +214,8 @@ namespace VirtoCommerce.AssetsModule.Web.Controllers
             }
             catch (HttpRequestException ex)
             {
-                return new ObjectResult(new { ex.Message }) { StatusCode = (int)ex.StatusCode };
+                // A refused or failed connection carries no status code.
+                return new ObjectResult(new { ex.Message }) { StatusCode = (int?)ex.StatusCode ?? StatusCodes.Status400BadRequest };
             }
             catch (PlatformException exc)
             {
@@ -282,6 +285,43 @@ namespace VirtoCommerce.AssetsModule.Web.Controllers
 
             await _blobProvider.CreateFolderAsync(folder);
             return NoContent();
+        }
+
+        /// <summary>
+        /// Rename a blob within its own folder
+        /// </summary>
+        /// <param name="request">The blob url and its new file name</param>
+        /// <param name="renameService">Performs the rename; the response carries no server paths</param>
+        /// <returns>The renamed blob</returns>
+        [HttpPost]
+        [Route("rename")]
+        // A rename writes a new blob and removes the original: the permissions of an upload and of a delete, both.
+        [Authorize(PlatformConstants.Security.Permissions.AssetCreate)]
+        [Authorize(PlatformConstants.Security.Permissions.AssetDelete)]
+        [ProducesResponseType(typeof(BlobInfo), StatusCodes.Status200OK)]
+        [ProducesResponseType(StatusCodes.Status400BadRequest)]
+        [ProducesResponseType(StatusCodes.Status404NotFound)]
+        [ProducesResponseType(StatusCodes.Status409Conflict)]
+        [ProducesResponseType(StatusCodes.Status500InternalServerError)]
+        public async Task<ActionResult<BlobInfo>> RenameBlobAsync([FromBody] BlobRenameRequest request, [FromServices] IBlobRenameService renameService)
+        {
+            if (request is null)
+            {
+                return BadRequest(new { Message = "The rename request is empty." });
+            }
+
+            var result = await renameService.RenameAsync(request);
+
+            return result.Status switch
+            {
+                BlobRenameStatus.Renamed => Ok(result.Blob),
+                BlobRenameStatus.Invalid => BadRequest(new { result.Message }),
+                BlobRenameStatus.NotFound => NotFound(new { result.Message }),
+                BlobRenameStatus.NameTaken => Conflict(new { result.Message }),
+                // As an upload answers a provider's refusal, e.g. a file extension that is not allowed.
+                BlobRenameStatus.Refused => new ObjectResult(new { result.Message }) { StatusCode = StatusCodes.Status405MethodNotAllowed },
+                _ => StatusCode(StatusCodes.Status500InternalServerError, new { result.Message }),
+            };
         }
     }
 }

@@ -2,7 +2,7 @@ import { reactive } from "vue";
 import { notification, parseError, readableSize, usePopup } from "@vc-shell/framework";
 import { useI18n } from "vue-i18n";
 import PromptPopup from "./components/PromptPopup.vue";
-import type { AssetsClient, BlobEntry } from "../api_client/virtocommerce.assets";
+import type { BlobEntry } from "../api_client/virtocommerce.assets";
 
 // The generated BlobEntry omits BlobInfo's size/contentType, which the API does return
 export type Asset = BlobEntry & { size?: number; contentType?: string };
@@ -73,14 +73,6 @@ export async function uploadFromUrl(folderUrl: string, url: string, name?: strin
   const response = await fetch(`/api/assets?${query}`, { method: "POST", headers: { Accept: "application/json" } });
   if (!response.ok) throw new Error(`${response.status} ${await response.text()}`);
   return (await response.json()) as Asset[];
-}
-
-// There's no rename/move endpoint: copy the blob server-side through "upload from URL" under the new name,
-// then delete the original. Files only.
-export async function renameAsset(client: AssetsClient, asset: Asset, folderUrl: string, newName: string) {
-  const [created] = await uploadFromUrl(folderUrl, asset.url ?? "", newName);
-  await client.deleteBlobs([asset.url ?? ""]);
-  return created;
 }
 
 // The server's own message (e.g. folder-name validation) instead of the generated client's generic one
