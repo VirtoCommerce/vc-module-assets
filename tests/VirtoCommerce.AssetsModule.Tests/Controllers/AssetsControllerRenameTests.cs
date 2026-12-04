@@ -1,5 +1,6 @@
 using System;
 using System.IO;
+using System.Linq;
 using System.Net.Http;
 using System.Reflection;
 using System.Text;
@@ -34,15 +35,17 @@ public class AssetsControllerRenameTests
 
     private readonly Mock<IBlobStorageProvider> _blobProvider = new();
 
+    // A rename writes a new blob and removes the original, so it needs what an upload and a delete need, both. The
+    // admin shows the Rename button for exactly these two permissions.
     [Fact]
-    public void RenameBlob_RequiresAssetUpdatePermission()
+    public void RenameBlob_RequiresAssetCreateAndAssetDeletePermissions()
     {
-        var policy = typeof(AssetsController)
+        var policies = typeof(AssetsController)
             .GetMethod(nameof(AssetsController.RenameBlobAsync))!
-            .GetCustomAttribute<AuthorizeAttribute>()!
-            .Policy;
+            .GetCustomAttributes<AuthorizeAttribute>()
+            .Select(x => x.Policy);
 
-        policy.Should().Be("platform:asset:update");
+        policies.Should().BeEquivalentTo("platform:asset:create", "platform:asset:delete");
     }
 
     [Theory]
@@ -78,6 +81,12 @@ public class AssetsControllerRenameTests
     [InlineData(@"https://host/assets/catalog\secret.txt")]
     [InlineData("https://host/assets/catalog/../secret.txt")]
     [InlineData("https://host/assets/catalog/%2e%2e/secret.txt")]
+    // The Azure provider decodes an absolute url twice, and its second decoding also reads %uXXXX.
+    [InlineData("https://host/assets/catalog/sub%252Fsecret.txt")]
+    [InlineData("https://host/assets/catalog/%252E%252E/other/secret.txt")]
+    [InlineData("https://host/assets/catalog/%25255C%25252E%25252E/secret.txt")]
+    [InlineData("https://host/assets/catalog/sub%u002fsecret.txt")]
+    [InlineData("https://host/assets/catalog/sub%25u002fsecret.txt")]
     public async Task RenameBlob_SourceUrlWithHiddenFolderStep_ReturnsBadRequestWithoutReading(string url)
     {
         var result = await RenameAsync(new BlobRenameRequest { Url = url, NewName = NewName });
@@ -133,17 +142,60 @@ public class AssetsControllerRenameTests
         result.Result.Should().BeOfType<ObjectResult>().Which.Value.ToString().Should().Contain("original is unchanged");
     }
 
+    // A folder of that name is looked up directly, not by listing the whole parent folder.
     [Fact]
     public async Task RenameBlob_FolderWithTheNewNameExists_ReturnsConflictWithoutWriting()
     {
         SetupBlob(SourceUrl);
-        var siblings = new BlobEntrySearchResult { Results = [new BlobFolder { Name = "Archive" }] };
-        _blobProvider.Setup(x => x.SearchAsync("https://host/assets/catalog", null)).ReturnsAsync(siblings);
+        var folderContent = new BlobEntrySearchResult { Results = [new BlobInfo { Name = "inside.png" }] };
+        _blobProvider.Setup(x => x.SearchAsync("https://host/assets/catalog/archive", null)).ReturnsAsync(folderContent);
 
         var result = await RenameAsync(new BlobRenameRequest { Url = SourceUrl, NewName = "archive" });
 
         result.Result.Should().BeOfType<ConflictObjectResult>();
+        _blobProvider.Verify(x => x.SearchAsync("https://host/assets/catalog", It.IsAny<string>()), Times.Never);
         VerifyNothingWritten();
+    }
+
+    // On a case-insensitive store the copy would be written onto the source itself and empty it.
+    [Theory]
+    [InlineData("OLD.png")]
+    [InlineData("old.png")]
+    public async Task RenameBlob_SameNameOrOnlyLetterCaseDiffers_ReturnsConflictWithoutWriting(string newName)
+    {
+        _blobProvider.Setup(x => x.GetBlobInfoAsync(SourceUrl)).ReturnsAsync(new BlobInfo { Url = SourceUrl, Name = "old.png" });
+
+        var result = await RenameAsync(new BlobRenameRequest { Url = SourceUrl, NewName = newName });
+
+        result.Result.Should().BeOfType<ConflictObjectResult>();
+        VerifyNothingWritten();
+    }
+
+    // Whether a name is taken is the store's answer: on a case-sensitive store 'Other.png' is free next to 'other.png'.
+    [Fact]
+    public async Task RenameBlob_NameDiffersInCaseFromAnotherFileTheStoreKeepsApart_Renames()
+    {
+        SetupCopyableSource("https://host/assets/catalog/Other.png");
+        _blobProvider.Setup(x => x.GetBlobInfoAsync("https://host/assets/catalog/other.png")).ReturnsAsync(new BlobInfo { Name = "other.png" });
+
+        var result = await RenameAsync(new BlobRenameRequest { Url = SourceUrl, NewName = "Other.png" });
+
+        result.Result.Should().BeOfType<OkObjectResult>();
+        _blobProvider.Verify(x => x.RemoveAsync(new[] { SourceUrl }), Times.Once);
+    }
+
+    // Combine("", name) would give "/name": a url without a folder keeps none.
+    [Fact]
+    public async Task RenameBlob_UrlWithoutAFolder_RenamesWithoutAddingOne()
+    {
+        _blobProvider.Setup(x => x.GetBlobInfoAsync("old.png")).ReturnsAsync(new BlobInfo { Url = "old.png" });
+        _blobProvider.Setup(x => x.OpenReadAsync("old.png")).ReturnsAsync(() => new MemoryStream());
+        _blobProvider.Setup(x => x.OpenWriteAsync("new.png")).ReturnsAsync(() => new MemoryStream());
+
+        var result = await RenameAsync(new BlobRenameRequest { Url = "old.png", NewName = "new.png" });
+
+        result.Result.Should().BeOfType<OkObjectResult>().Which.Value.Should().BeOfType<BlobInfo>().Which.Url.Should().Be("new.png");
+        _blobProvider.Verify(x => x.RemoveAsync(new[] { "old.png" }), Times.Once);
     }
 
     [Fact]
@@ -246,11 +298,11 @@ public class AssetsControllerRenameTests
         _blobProvider.Setup(x => x.GetBlobInfoAsync(url)).ReturnsAsync(new BlobInfo { Url = url });
     }
 
-    private void SetupCopyableSource()
+    private void SetupCopyableSource(string renamedUrl = RenamedUrl)
     {
         SetupBlob(SourceUrl);
         _blobProvider.Setup(x => x.OpenReadAsync(SourceUrl)).ReturnsAsync(() => new MemoryStream(Encoding.UTF8.GetBytes("content")));
-        _blobProvider.Setup(x => x.OpenWriteAsync(RenamedUrl)).ReturnsAsync(() => new MemoryStream());
+        _blobProvider.Setup(x => x.OpenWriteAsync(renamedUrl)).ReturnsAsync(() => new MemoryStream());
     }
 
     private void VerifyNothingWritten()

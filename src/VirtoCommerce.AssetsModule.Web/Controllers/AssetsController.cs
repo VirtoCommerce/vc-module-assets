@@ -295,10 +295,13 @@ namespace VirtoCommerce.AssetsModule.Web.Controllers
         /// <returns>The renamed blob</returns>
         [HttpPost]
         [Route("rename")]
-        [Authorize(PlatformConstants.Security.Permissions.AssetUpdate)]
+        // A rename writes a new blob and removes the original: the permissions of an upload and of a delete, both.
+        [Authorize(PlatformConstants.Security.Permissions.AssetCreate)]
+        [Authorize(PlatformConstants.Security.Permissions.AssetDelete)]
         [ProducesResponseType(StatusCodes.Status400BadRequest)]
         [ProducesResponseType(StatusCodes.Status404NotFound)]
         [ProducesResponseType(StatusCodes.Status409Conflict)]
+        [ProducesResponseType(StatusCodes.Status500InternalServerError)]
         public async Task<ActionResult<BlobInfo>> RenameBlobAsync([FromBody] BlobRenameRequest request, [FromServices] ILogger<AssetsController> logger)
         {
             var invalidRequest = await ValidateRenameRequestAsync(request);
@@ -308,12 +311,13 @@ namespace VirtoCommerce.AssetsModule.Web.Controllers
             }
 
             var folderEnd = request.Url.LastIndexOf('/');
-            var folderUrl = folderEnd < 0 ? "" : request.Url[..folderEnd];
-            var renamedUrl = UrlHelpers.Combine(folderUrl, Uri.EscapeDataString(request.NewName));
+            var escapedName = Uri.EscapeDataString(request.NewName);
+            // A url without a folder stays without one: Combine("", name) would give "/name".
+            var renamedUrl = folderEnd < 0 ? escapedName : UrlHelpers.Combine(request.Url[..folderEnd], escapedName);
 
             try
             {
-                var refusal = await FindRenameRefusalAsync(request, folderUrl, renamedUrl);
+                var refusal = await FindRenameRefusalAsync(request, renamedUrl);
                 if (refusal is not null)
                 {
                     return refusal;
@@ -355,18 +359,28 @@ namespace VirtoCommerce.AssetsModule.Web.Controllers
                 });
         }
 
-        private async Task<ActionResult> FindRenameRefusalAsync(BlobRenameRequest request, string folderUrl, string renamedUrl)
+        private async Task<ActionResult> FindRenameRefusalAsync(BlobRenameRequest request, string renamedUrl)
         {
-            if (await _blobProvider.GetBlobInfoAsync(request.Url) is null)
+            var source = await _blobProvider.GetBlobInfoAsync(request.Url);
+            if (source is null)
             {
                 return NotFound(new { Message = $"Blob '{request.Url}' is not found." });
             }
 
-            // A folder of that name counts too: the file-system provider checks files only, and a write onto a
-            // folder fails.
-            var siblings = await _blobProvider.SearchAsync(folderUrl, null);
+            // A case-only rename is refused on every store: on a case-insensitive one the copy would be written onto
+            // the source itself and empty it.
+            var nameInUrl = Uri.UnescapeDataString(request.Url[(request.Url.LastIndexOf('/') + 1)..]);
+            if (string.Equals(nameInUrl, request.NewName, StringComparison.OrdinalIgnoreCase) ||
+                string.Equals(source.Name, request.NewName, StringComparison.OrdinalIgnoreCase))
+            {
+                return Conflict(new { Message = $"'{request.NewName}' is the current name, or differs from it only in letter case." });
+            }
+
+            // Whether the name is taken is the store's own answer, with its own case rules. A non-empty folder of that
+            // name counts too, looked up directly rather than by listing the parent folder. A write onto an empty
+            // folder fails when the target is opened, and nothing is removed then.
             var nameTaken = await _blobProvider.GetBlobInfoAsync(renamedUrl) is not null ||
-                            siblings?.Results?.Any(x => string.Equals(x.Name, request.NewName, StringComparison.OrdinalIgnoreCase)) == true;
+                            (await _blobProvider.SearchAsync(renamedUrl, null))?.Results?.Count > 0;
 
             return nameTaken
                 ? Conflict(new { Message = $"A file or folder named '{request.NewName}' already exists in this folder." })
@@ -374,8 +388,8 @@ namespace VirtoCommerce.AssetsModule.Web.Controllers
         }
 
         // A copy of exactly this blob, not MoveAsyncPublic: the Azure provider moves every blob whose name starts with
-        // the source path, and the file-system provider does not confine a move to its root. The caller deletes the
-        // source only once the copy is complete.
+        // the source path, and file-system provider versions before 3.1004.0 do not confine a move to its root. The
+        // caller deletes the source only once the copy is complete.
         private async Task<bool> TryCopyBlobAsync(string sourceUrl, string targetUrl, ILogger logger)
         {
             var targetOpened = false;

@@ -86,4 +86,25 @@ public class PublicAddressHttpClientTests
         refusal.WithInnerException<IOException>().WithMessage($"Host '{host}' is not a public address*");
         listener.Pending().Should().BeFalse();
     }
+
+    // An IPv6 literal is refused the same way. No listener: the refusal comes before any connection, and the message
+    // tells it apart from a connection that failed.
+    [Theory]
+    [InlineData("http://[::1]:8080/internal.png")]
+    [InlineData("http://[::ffff:127.0.0.1]:8080/internal.png")]
+    [InlineData("http://[fd00:ec2::254]/latest/meta-data/")]
+    public async Task ModuleRegisteredClient_InternalIPv6Literal_RefusesToConnect(string url)
+    {
+        var services = new ServiceCollection();
+        new Module { Configuration = new ConfigurationBuilder().Build() }.Initialize(services);
+        await using var serviceProvider = services.BuildServiceProvider();
+        var client = serviceProvider.GetRequiredService<IHttpClientFactory>().CreateClient(PublicAddressHttpClient.Name);
+        client.Timeout = TimeSpan.FromSeconds(10);
+
+        var act = () => client.GetAsync(new Uri(url));
+
+        var refusal = await act.Should().ThrowAsync<HttpRequestException>();
+        refusal.Which.StatusCode.Should().BeNull();
+        refusal.Which.Message.Should().Contain("is not a public address");
+    }
 }
