@@ -44,6 +44,17 @@ public class PublicAddressHttpClientTests
     [InlineData("ff02::1")]
     [InlineData("::ffff:127.0.0.1")]
     [InlineData("::ffff:10.0.0.5")]
+    // The Azure WireServer in every form that carries an IPv4 address, not covered by the platform check yet
+    [InlineData("::ffff:168.63.129.16")]
+    [InlineData("64:ff9b::a83f:8110")]
+    [InlineData("2002:a83f:8110::")]
+    // SIIT, not covered by the platform check yet
+    [InlineData("::ffff:0:a00:5")]
+    // Documentation and other non-routable ranges, from the platform check
+    [InlineData("192.0.2.1")]
+    [InlineData("198.51.100.7")]
+    [InlineData("203.0.113.9")]
+    [InlineData("2001:db8::1")]
     public void IsPublicAddress_LoopbackPrivateLinkLocalTranslatedOrReserved_ReturnsFalse(string address)
     {
         PublicAddressHttpClient.IsPublicAddress(IPAddress.Parse(address)).Should().BeFalse();
@@ -56,6 +67,9 @@ public class PublicAddressHttpClientTests
     [InlineData("2001:4860:4860::8888")]
     [InlineData("2606:4700::1111")]
     [InlineData("::ffff:8.8.8.8")]
+    // NAT64 and 6to4 carrying a public IPv4 address: the platform check unwraps them
+    [InlineData("64:ff9b::808:808")]
+    [InlineData("2002:808:808::")]
     public void IsPublicAddress_PublicAddress_ReturnsTrue(string address)
     {
         PublicAddressHttpClient.IsPublicAddress(IPAddress.Parse(address)).Should().BeTrue();

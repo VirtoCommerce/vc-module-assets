@@ -56,8 +56,8 @@ import { useApiClient, useBlade, usePermissions, usePopup, type IBladeToolbar } 
 import { VcBlade, VcCard, VcCol, VcContainer, VcField, VcForm, VcRow } from "@vc-shell/framework/ui";
 import { computed, ref } from "vue";
 import { useI18n } from "vue-i18n";
-import { AssetsClient } from "../../api_client/virtocommerce.assets";
-import { download, errorText, formatSize, isImage, previewUrl, renameAsset, useAssetActions, type Asset } from "../utils";
+import { ApiException, AssetsClient } from "../../api_client/virtocommerce.assets";
+import { download, errorText, formatSize, isImage, previewUrl, useAssetActions, type Asset } from "../utils";
 
 defineBlade({
   url: "/asset-file",
@@ -81,20 +81,13 @@ async function rename() {
   if (!name || name === asset.value.name) return;
   loading.value = true;
   try {
-    // the file's own folder (the list's folder differs for search results, and is unset at the root)
-    const url = asset.value.url ?? "";
-    const folderUrl = url.slice(0, url.lastIndexOf("/"));
+    // Renamed on the server, within the file's own folder; the server decides whether the name is taken.
     const client = await getApiClient();
-    const folder = await client.searchAssetItems(folderUrl, undefined);
-    if (folder.results?.some((x) => x.name?.toLowerCase() === name.toLowerCase())) {
-      showError(t("ASSETS.ALERTS.RENAME_EXISTS", { name }));
-      return;
-    }
-    const created = await renameAsset(asset.value, name);
+    const created = await client.renameBlob({ url: asset.value.url ?? "", newName: name });
     asset.value = { ...asset.value, ...created, name, modifiedDate: new Date() };
     await callParent("reload");
   } catch (e) {
-    showError(errorText(e));
+    showError(e instanceof ApiException && e.status === 409 ? t("ASSETS.ALERTS.RENAME_EXISTS", { name }) : errorText(e));
   } finally {
     loading.value = false;
   }

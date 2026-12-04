@@ -1,3 +1,5 @@
+using System;
+using System.Collections.Generic;
 using System.IO;
 using System.Linq;
 using System.Net;
@@ -6,6 +8,7 @@ using System.Net.Sockets;
 using System.Threading;
 using System.Threading.Tasks;
 using Microsoft.Extensions.DependencyInjection;
+using VirtoCommerce.Platform.Security.Extensions;
 
 namespace VirtoCommerce.AssetsModule.Web.Http;
 
@@ -21,39 +24,41 @@ public static class PublicAddressHttpClient
 {
     public const string Name = nameof(PublicAddressHttpClient);
 
-    private static readonly IPNetwork[] _nonPublicNetworks =
-    [
-        IPNetwork.Parse("0.0.0.0/8"),
-        IPNetwork.Parse("10.0.0.0/8"),
-        IPNetwork.Parse("100.64.0.0/10"),
-        IPNetwork.Parse("127.0.0.0/8"),
-        IPNetwork.Parse("168.63.129.16/32"),
-        IPNetwork.Parse("169.254.0.0/16"),
-        IPNetwork.Parse("172.16.0.0/12"),
-        IPNetwork.Parse("192.0.0.0/24"),
-        IPNetwork.Parse("192.168.0.0/16"),
-        IPNetwork.Parse("198.18.0.0/15"),
-        IPNetwork.Parse("224.0.0.0/3"),
-        IPNetwork.Parse("::/96"),
-        IPNetwork.Parse("::ffff:0:0:0/96"),
-        IPNetwork.Parse("64:ff9b::/96"),
-        IPNetwork.Parse("64:ff9b:1::/48"),
-        IPNetwork.Parse("2001::/32"),
-        IPNetwork.Parse("2002::/16"),
-        IPNetwork.Parse("fc00::/7"),
-        IPNetwork.Parse("fe80::/10"),
-        IPNetwork.Parse("fec0::/10"),
-        IPNetwork.Parse("ff00::/8"),
-    ];
+    // The platform's check, IPAddressExtensions.IsPublic, plus what it does not cover in platform 3.1101: the Azure
+    // WireServer and the SIIT range. Both move into the platform with VCST-7212.
+    private static readonly IPNetwork _azureWireServer = IPNetwork.Parse("168.63.129.16/32");
+    private static readonly IPNetwork _siitNetwork = IPNetwork.Parse("::ffff:0:0:0/96");
+
+    // IPv6 networks that carry an IPv4 address, which the platform's check unwraps
+    private static readonly IPNetwork _nat64Network = IPNetwork.Parse("64:ff9b::/96");
+    private static readonly IPNetwork _6to4Network = IPNetwork.Parse("2002::/16");
 
     public static bool IsPublicAddress(IPAddress address)
     {
+        ArgumentNullException.ThrowIfNull(address);
+
+        return address.IsPublic()
+               && !_siitNetwork.Contains(address)
+               && !GetIPv4Forms(address).Any(_azureWireServer.Contains);
+    }
+
+    // The address itself and the IPv4 address it carries, if any
+    private static IEnumerable<IPAddress> GetIPv4Forms(IPAddress address)
+    {
+        yield return address;
+
         if (address.IsIPv4MappedToIPv6)
         {
-            address = address.MapToIPv4();
+            yield return address.MapToIPv4();
         }
-
-        return !_nonPublicNetworks.Any(x => x.Contains(address));
+        else if (_nat64Network.Contains(address))
+        {
+            yield return new IPAddress(address.GetAddressBytes()[^4..]);
+        }
+        else if (_6to4Network.Contains(address))
+        {
+            yield return new IPAddress(address.GetAddressBytes()[2..6]);
+        }
     }
 
     internal static void Register(IServiceCollection services)

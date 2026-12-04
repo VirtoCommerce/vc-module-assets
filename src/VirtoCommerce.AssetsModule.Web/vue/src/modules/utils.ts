@@ -75,25 +75,5 @@ export async function uploadFromUrl(folderUrl: string, url: string, name?: strin
   return (await response.json()) as Asset[];
 }
 
-// Renamed on the server, inside the blob store and within the file's own folder. Files only. Raw fetch: the
-// generated client predates the endpoint.
-export async function renameAsset(asset: Asset, newName: string) {
-  const response = await fetch("/api/assets/rename", {
-    method: "POST",
-    headers: { Accept: "application/json", "Content-Type": "application/json" },
-    body: JSON.stringify({ url: asset.url ?? "", newName }),
-  });
-  if (!response.ok) {
-    let message: string | undefined;
-    try {
-      message = ((await response.json()) as { message?: string }).message;
-    } catch {
-      // not JSON, e.g. the platform's HTML error page
-    }
-    throw new Error(message || `Rename failed (HTTP ${response.status})`);
-  }
-  return (await response.json()) as Asset;
-}
-
 // The server's own message (e.g. folder-name validation) instead of the generated client's generic one
 export const errorText = (e: unknown) => parseError(e).message;

@@ -49,6 +49,7 @@ namespace VirtoCommerce.AssetsModule.Web
             serviceCollection.AddTransient<IAssetEntryService, AssetEntryService>();
             serviceCollection.AddTransient<IAssetEntrySearchService, AssetEntrySearchService>();
             serviceCollection.AddSingleton<IFileExtensionService, FileExtensionService>();
+            serviceCollection.AddTransient<IBlobRenameService, BlobRenameService>();
 
             PublicAddressHttpClient.Register(serviceCollection);
         }

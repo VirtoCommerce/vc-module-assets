@@ -14,6 +14,7 @@ using Microsoft.Extensions.Logging.Abstractions;
 using Microsoft.Extensions.Options;
 using Moq;
 using VirtoCommerce.AssetsModule.Core.Assets;
+using VirtoCommerce.AssetsModule.Data.Services;
 using VirtoCommerce.AssetsModule.Web.Controllers;
 using VirtoCommerce.Platform.Core;
 using VirtoCommerce.Platform.Core.Exceptions;
@@ -313,7 +314,7 @@ public class AssetsControllerRenameTests
     }
 
     private Task<ActionResult<BlobInfo>> RenameAsync(BlobRenameRequest request) =>
-        CreateController().RenameBlobAsync(request, NullLogger<AssetsController>.Instance);
+        CreateController().RenameBlobAsync(request, new BlobRenameService(_blobProvider.Object, NullLogger<BlobRenameService>.Instance));
 
     private AssetsController CreateController() =>
         new(_blobProvider.Object, Mock.Of<IBlobUrlResolver>(), Options.Create(new PlatformOptions()), Mock.Of<IHttpClientFactory>())

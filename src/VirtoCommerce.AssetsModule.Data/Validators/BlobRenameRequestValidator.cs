@@ -5,7 +5,7 @@ using System.Web;
 using FluentValidation;
 using VirtoCommerce.AssetsModule.Core.Assets;
 
-namespace VirtoCommerce.AssetsModule.Web.Validators;
+namespace VirtoCommerce.AssetsModule.Data.Validators;
 
 public class BlobRenameRequestValidator : AbstractValidator<BlobRenameRequest>
 {
