@@ -153,11 +153,12 @@ const breadcrumbs = computed<Breadcrumbs[]>(() => [
 ]);
 
 async function goTo(trail: Trail) {
-  await closeChildren();
-  path.value = trail;
-  pagination.setPage(1);
-  if (searchValue.value) searchValue.value = undefined; // the search watcher reloads
-  else await load();
+  await closeChildren(async () => {
+    path.value = trail;
+    pagination.setPage(1);
+    if (searchValue.value) searchValue.value = undefined; // the search watcher reloads
+    else await load();
+  });
 }
 
 const enterFolder = (folder: Asset) => goTo([...path.value, { name: folder.name ?? "", url: folder.url ?? "" }]);
@@ -178,15 +179,17 @@ function onRowClick(event: { data: Asset }) {
   else openDetails(event.data);
 }
 
+// an open asset with unsaved changes is asked about first; kept open, nothing is deleted
 async function deleteAssets(assets: Asset[]) {
-  if (!(await showConfirmation(t("ASSETS.ALERTS.DELETE_CONFIRMATION", { count: assets.length })))) return;
-  await closeChildren();
-  try {
-    await remove(assets);
-  } catch (e) {
-    showError(errorText(e));
-  }
-  await load();
+  await closeChildren(async () => {
+    if (!(await showConfirmation(t("ASSETS.ALERTS.DELETE_CONFIRMATION", { count: assets.length })))) return;
+    try {
+      await remove(assets);
+    } catch (e) {
+      showError(errorText(e));
+    }
+    await load();
+  });
 }
 
 async function newFolder() {
