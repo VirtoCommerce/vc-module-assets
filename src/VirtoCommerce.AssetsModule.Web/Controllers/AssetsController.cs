@@ -10,6 +10,7 @@ using Microsoft.AspNetCore.Http;
 using Microsoft.AspNetCore.Http.Features;
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.AspNetCore.WebUtilities;
+using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Options;
 using Microsoft.Net.Http.Headers;
 using VirtoCommerce.AssetsModule.Core.Assets;
@@ -45,6 +46,13 @@ namespace VirtoCommerce.AssetsModule.Web.Controllers
             _httpClientFactory = httpClientFactory;
         }
 
+        [NonAction]
+        [Obsolete("Use UploadAssetToLocalFileSystemAsync(IFileExtensionService), which applies the file extension policy.")]
+        public Task<ActionResult<BlobInfo[]>> UploadAssetToLocalFileSystemAsync()
+        {
+            return UploadAssetToLocalFileSystemAsync(HttpContext.RequestServices.GetRequiredService<IFileExtensionService>());
+        }
+
         /// <summary>
         /// This method used to upload files on local disk storage in special uploads folder
         /// </summary>
@@ -56,7 +64,7 @@ namespace VirtoCommerce.AssetsModule.Web.Controllers
         [DisableRequestSizeLimit]
         [Authorize(PlatformConstants.Security.Permissions.AssetCreate)]
         [UploadFile(AllowMultiple = false, Description = "Upload file to local disk storage in uploads folder", Required = true)]
-        public async Task<ActionResult<BlobInfo[]>> UploadAssetToLocalFileSystemAsync()
+        public async Task<ActionResult<BlobInfo[]>> UploadAssetToLocalFileSystemAsync([FromServices] IFileExtensionService fileExtensionService)
         {
             var result = new List<BlobInfo>();
 
@@ -83,14 +91,16 @@ namespace VirtoCommerce.AssetsModule.Web.Controllers
                     var fileName = contentDisposition.FileName.Value;
                     var targetFilePath = GetSafeUploadFilePath(uploadPath, fileName);
 
-                    if (!Directory.Exists(uploadPath))
+                    if (!await fileExtensionService.IsExtensionAllowedAsync(targetFilePath))
                     {
-                        Directory.CreateDirectory(uploadPath);
+                        return new ObjectResult(new { Message = $"File extension '{Path.GetExtension(fileName)}' is not allowed." }) { StatusCode = StatusCodes.Status405MethodNotAllowed };
                     }
 
-                    await using (var targetStream = System.IO.File.Create(targetFilePath))
+                    // The upload folder is shared by every user and by the jobs that read files from it: a file that
+                    // is already there is never replaced.
+                    if (!await TryWriteNewFileAsync(targetFilePath, section.Body))
                     {
-                        await section.Body.CopyToAsync(targetStream);
+                        return Conflict(new { Message = $"A file or folder named '{fileName}' already exists in the upload folder." });
                     }
 
                     var blobInfo = AbstractTypeFactory<BlobInfo>.TryCreateInstance();
@@ -104,6 +114,32 @@ namespace VirtoCommerce.AssetsModule.Web.Controllers
             }
 
             return Ok(result.ToArray());
+        }
+
+        private static async Task<bool> TryWriteNewFileAsync(string filePath, Stream content)
+        {
+            if (Directory.Exists(filePath))
+            {
+                return false;
+            }
+
+            FileStream targetStream;
+            try
+            {
+                // CreateNew: a file that another request creates in the meantime is not replaced either.
+                targetStream = new FileStream(filePath, FileMode.CreateNew, FileAccess.Write);
+            }
+            catch (IOException) when (System.IO.File.Exists(filePath))
+            {
+                return false;
+            }
+
+            await using (targetStream)
+            {
+                await content.CopyToAsync(targetStream);
+            }
+
+            return true;
         }
 
         /// <summary>
@@ -214,8 +250,11 @@ namespace VirtoCommerce.AssetsModule.Web.Controllers
             }
             catch (HttpRequestException ex)
             {
-                // A refused or failed connection carries no status code.
-                return new ObjectResult(new { ex.Message }) { StatusCode = (int?)ex.StatusCode ?? StatusCodes.Status400BadRequest };
+                // A refused or failed connection carries no status code. What the connection or the remote server
+                // reported is not returned: it can name hosts and ports the caller did not ask for.
+                return ex.StatusCode is { } statusCode
+                    ? new ObjectResult(new { Message = $"The remote server answered {(int)statusCode}." }) { StatusCode = (int)statusCode }
+                    : BadRequest(new { Message = "The file could not be downloaded. Files are downloaded from public hosts only." });
             }
             catch (PlatformException exc)
             {
