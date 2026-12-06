@@ -33,6 +33,10 @@ public static class PublicAddressHttpClient
     private static readonly IPNetwork _nat64Network = IPNetwork.Parse("64:ff9b::/96");
     private static readonly IPNetwork _6to4Network = IPNetwork.Parse("2002::/16");
 
+    private const int IPv4AddressLength = 4;
+    // A 6to4 address is 2002:AABB:CCDD::/48: the IPv4 address follows the two-byte prefix.
+    private const int SixToFourIPv4Offset = 2;
+
     public static bool IsPublicAddress(IPAddress address)
     {
         ArgumentNullException.ThrowIfNull(address);
@@ -53,11 +57,11 @@ public static class PublicAddressHttpClient
         }
         else if (_nat64Network.Contains(address))
         {
-            yield return new IPAddress(address.GetAddressBytes()[^4..]);
+            yield return new IPAddress(address.GetAddressBytes()[^IPv4AddressLength..]);
         }
         else if (_6to4Network.Contains(address))
         {
-            yield return new IPAddress(address.GetAddressBytes()[2..6]);
+            yield return new IPAddress(address.GetAddressBytes()[SixToFourIPv4Offset..(SixToFourIPv4Offset + IPv4AddressLength)]);
         }
     }
 

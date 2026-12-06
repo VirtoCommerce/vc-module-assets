@@ -23,10 +23,15 @@ public class BlobRenameService(
     ILogger<BlobRenameService> logger)
     : IBlobRenameService
 {
-    public virtual async Task<BlobRenameResult> RenameAsync(BlobRenameRequest request)
+    public virtual Task<BlobRenameResult> RenameAsync(BlobRenameRequest request)
     {
         ArgumentNullException.ThrowIfNull(request);
 
+        return RenameValidRequestAsync(request);
+    }
+
+    private async Task<BlobRenameResult> RenameValidRequestAsync(BlobRenameRequest request)
+    {
         var invalid = await ValidateAsync(request);
         if (invalid is not null)
         {
