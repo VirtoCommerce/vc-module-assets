@@ -222,8 +222,8 @@ namespace VirtoCommerce.AssetsModule.Tests.Controllers
         {
             public override int Read(byte[] buffer, int offset, int count) => Fail(base.Read(buffer, offset, count));
 
-            public override async Task<int> ReadAsync(byte[] buffer, int offset, int count, System.Threading.CancellationToken cancellationToken) =>
-                Fail(await base.ReadAsync(buffer, offset, count, cancellationToken));
+            public override Task<int> ReadAsync(byte[] buffer, int offset, int count, System.Threading.CancellationToken cancellationToken) =>
+                ReadAsync(buffer.AsMemory(offset, count), cancellationToken).AsTask();
 
             public override async ValueTask<int> ReadAsync(Memory<byte> buffer, System.Threading.CancellationToken cancellationToken = default) =>
                 Fail(await base.ReadAsync(buffer, cancellationToken));
