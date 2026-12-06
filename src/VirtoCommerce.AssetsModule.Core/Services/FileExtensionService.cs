@@ -26,16 +26,18 @@ public class FileExtensionService : IFileExtensionService
 
     public virtual async Task<bool> IsExtensionAllowedAsync(string path)
     {
-        var extension = Path.GetExtension(GetStoredFileName(path));
+        // Both the extension as given and the one a file system would store must pass: a blob store keeps the
+        // name as given, a file system may not.
+        var extensions = new[] { Path.GetExtension(path), Path.GetExtension(GetStoredFileName(path)) };
         var whiteList = await GetWhiteListAsync();
 
         if (whiteList.Count != 0)
         {
-            return whiteList.Contains(extension, _ignoreCase);
+            return extensions.All(x => whiteList.Contains(x, _ignoreCase));
         }
 
         var blackList = await GetBlackListAsync();
-        return blackList.Count == 0 || !blackList.Contains(extension, _ignoreCase);
+        return blackList.Count == 0 || !extensions.Any(x => blackList.Contains(x, _ignoreCase));
     }
 
 
@@ -44,7 +46,7 @@ public class FileExtensionService : IFileExtensionService
     /// </summary>
     /// <remarks>
     /// Windows drops trailing dots and spaces from a file name, and on NTFS "name.ext:stream" writes a stream of
-    /// "name.ext". Elsewhere they are part of the name, and trimming them only makes the check stricter.
+    /// "name.ext". The extension of this name is checked in addition to the extension of the name as given.
     /// </remarks>
     protected virtual string GetStoredFileName(string path)
     {

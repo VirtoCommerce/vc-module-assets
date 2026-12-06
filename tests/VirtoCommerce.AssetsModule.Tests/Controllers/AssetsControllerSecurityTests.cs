@@ -167,6 +167,21 @@ namespace VirtoCommerce.AssetsModule.Tests.Controllers
         }
 
         [Fact]
+        public async Task UploadAssetToLocalFileSystem_UploadBreaksOff_LeavesNoPartialFile()
+        {
+            // Arrange: the request body ends with an error in the middle of the file content
+            var fileName = "broken-" + Guid.NewGuid().ToString("N") + ".csv";
+            var head = Encoding.UTF8.GetBytes($"--{Boundary}\r\nContent-Disposition: form-data; name=\"file\"; filename=\"{fileName}\"\r\nContent-Type: text/plain\r\n\r\npartial content");
+            var controller = BuildController($"multipart/form-data; boundary={Boundary}", new BreakingStream(head));
+
+            // Act
+            await Assert.ThrowsAsync<IOException>(() => controller.UploadAssetToLocalFileSystemAsync(_fileExtensionService.Object));
+
+            // Assert
+            Assert.False(File.Exists(Path.Combine(_uploadFolder, fileName)), "A partial file must not stay in the upload folder.");
+        }
+
+        [Fact]
         public async Task UploadAssetToLocalFileSystem_FolderOfThatNameExists_IsConflict()
         {
             // Arrange
@@ -198,6 +213,22 @@ namespace VirtoCommerce.AssetsModule.Tests.Controllers
             controller.ControllerContext = new ControllerContext { HttpContext = httpContext };
 
             return controller;
+        }
+
+        /// <summary>
+        /// Serves the given bytes, then fails as a dropped connection does.
+        /// </summary>
+        private sealed class BreakingStream(byte[] content) : MemoryStream(content)
+        {
+            public override int Read(byte[] buffer, int offset, int count) => Fail(base.Read(buffer, offset, count));
+
+            public override async Task<int> ReadAsync(byte[] buffer, int offset, int count, System.Threading.CancellationToken cancellationToken) =>
+                Fail(await base.ReadAsync(buffer, offset, count, cancellationToken));
+
+            public override async ValueTask<int> ReadAsync(Memory<byte> buffer, System.Threading.CancellationToken cancellationToken = default) =>
+                Fail(await base.ReadAsync(buffer, cancellationToken));
+
+            private static int Fail(int read) => read > 0 ? read : throw new IOException("The connection was closed.");
         }
 
         private static Stream BuildMultipartBody(string boundary, string fileName, string content)

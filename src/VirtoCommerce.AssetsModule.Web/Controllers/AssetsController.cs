@@ -64,6 +64,10 @@ namespace VirtoCommerce.AssetsModule.Web.Controllers
         [DisableRequestSizeLimit]
         [Authorize(PlatformConstants.Security.Permissions.AssetCreate)]
         [UploadFile(AllowMultiple = false, Description = "Upload file to local disk storage in uploads folder", Required = true)]
+        [ProducesResponseType(typeof(BlobInfo[]), StatusCodes.Status200OK)]
+        [ProducesResponseType(StatusCodes.Status400BadRequest)]
+        [ProducesResponseType(StatusCodes.Status405MethodNotAllowed)]
+        [ProducesResponseType(StatusCodes.Status409Conflict)]
         public async Task<ActionResult<BlobInfo[]>> UploadAssetToLocalFileSystemAsync([FromServices] IFileExtensionService fileExtensionService)
         {
             var result = new List<BlobInfo>();
@@ -134,9 +138,18 @@ namespace VirtoCommerce.AssetsModule.Web.Controllers
                 return false;
             }
 
-            await using (targetStream)
+            try
             {
-                await content.CopyToAsync(targetStream);
+                await using (targetStream)
+                {
+                    await content.CopyToAsync(targetStream);
+                }
+            }
+            catch
+            {
+                // A partial file would block every later upload of this name.
+                System.IO.File.Delete(filePath);
+                throw;
             }
 
             return true;

@@ -150,9 +150,9 @@ namespace VirtoCommerce.AssetsModule.Tests.Provider
         }
 
         [Fact]
-        public async Task IsExtensionAllowed_WhitelistedWithTrailingDot_ReturnTrue()
+        public async Task IsExtensionAllowed_WhitelistedWithTrailingDot_ReturnFalse()
         {
-            // Arrange
+            // Arrange: a blob store keeps "logo.png." as it is, with no extension
             SetupAllowedValues(Security.FileExtensionsBlackList);
             SetupAllowedValues(Security.FileExtensionsWhiteList, ".png");
             var service = new FileExtensionService(_platformOptionsMock.Object, _settingsManagerMock.Object);
@@ -161,7 +161,22 @@ namespace VirtoCommerce.AssetsModule.Tests.Provider
             var result = await service.IsExtensionAllowedAsync("catalog/logo.png.");
 
             // Assert
-            result.Should().BeTrue();
+            result.Should().BeFalse();
+        }
+
+        [Fact]
+        public async Task IsExtensionAllowed_BlacklistedAfterAColon_ReturnFalse()
+        {
+            // Arrange: a blob store keeps the whole name, so its extension is ".html"
+            SetupAllowedValues(Security.FileExtensionsBlackList, ".html");
+            SetupAllowedValues(Security.FileExtensionsWhiteList);
+            var service = new FileExtensionService(_platformOptionsMock.Object, _settingsManagerMock.Object);
+
+            // Act
+            var result = await service.IsExtensionAllowedAsync("catalog/logo.png:page.html");
+
+            // Assert
+            result.Should().BeFalse();
         }
 
         [Fact]
