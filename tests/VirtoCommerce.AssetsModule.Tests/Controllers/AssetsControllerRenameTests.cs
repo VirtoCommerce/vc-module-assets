@@ -14,6 +14,7 @@ using Microsoft.Extensions.Logging.Abstractions;
 using Microsoft.Extensions.Options;
 using Moq;
 using VirtoCommerce.AssetsModule.Core.Assets;
+using VirtoCommerce.AssetsModule.Core.Services;
 using VirtoCommerce.AssetsModule.Data.Services;
 using VirtoCommerce.AssetsModule.Web.Controllers;
 using VirtoCommerce.Platform.Core;
@@ -35,6 +36,12 @@ public class AssetsControllerRenameTests
     private const string NewName = "new name.png";
 
     private readonly Mock<IBlobStorageProvider> _blobProvider = new();
+    private readonly Mock<IFileExtensionService> _fileExtensionService = new();
+
+    public AssetsControllerRenameTests()
+    {
+        _fileExtensionService.Setup(x => x.IsExtensionAllowedAsync(It.IsAny<string>())).ReturnsAsync(true);
+    }
 
     // A rename writes a new blob and removes the original, so it needs what an upload and a delete need, both. The
     // admin shows the Rename button for exactly these two permissions.
@@ -276,22 +283,69 @@ public class AssetsControllerRenameTests
         _blobProvider.Verify(x => x.MoveAsyncPublic(It.IsAny<string>(), It.IsAny<string>()), Times.Never);
     }
 
-    // The providers refuse a destination with a forbidden file extension, as an upload does; the source stays.
+    // A forbidden file extension is refused before anything is read or written, with the service's own message.
     [Fact]
-    public async Task RenameBlob_ProviderRefusesTheDestination_ReturnsTheReasonAndKeepsTheSource()
+    public async Task RenameBlob_ExtensionNotAllowed_ReturnsTheReasonWithoutWriting()
     {
         SetupBlob(SourceUrl);
-        _blobProvider.Setup(x => x.OpenReadAsync(SourceUrl)).ReturnsAsync(() => new MemoryStream());
-        _blobProvider
-            .Setup(x => x.OpenWriteAsync(It.IsAny<string>()))
-            .ThrowsAsync(new PlatformException("File extension .exe is not allowed."));
+        _fileExtensionService.Setup(x => x.IsExtensionAllowedAsync("new.exe")).ReturnsAsync(false);
 
         var result = await RenameAsync(new BlobRenameRequest { Url = SourceUrl, NewName = "new.exe" });
 
         var objectResult = result.Result.Should().BeOfType<ObjectResult>().Subject;
         objectResult.StatusCode.Should().Be(StatusCodes.Status405MethodNotAllowed);
-        objectResult.Value.ToString().Should().Contain("not allowed");
+        objectResult.Value.ToString().Should().Contain("'.exe' is not allowed");
+        _blobProvider.Verify(x => x.OpenReadAsync(It.IsAny<string>()), Times.Never);
+        VerifyNothingWritten();
+    }
+
+    // Any other refusal of the provider is answered without its message, which may carry a server path.
+    [Fact]
+    public async Task RenameBlob_ProviderRefuses_ReturnsAGenericReasonAndKeepsTheSource()
+    {
+        SetupBlob(SourceUrl);
+        _blobProvider.Setup(x => x.OpenReadAsync(SourceUrl)).ReturnsAsync(() => new MemoryStream());
+        _blobProvider
+            .Setup(x => x.OpenWriteAsync(It.IsAny<string>()))
+            .ThrowsAsync(new PlatformException(@"Invalid path C:storagecatalog
+ew name.png"));
+
+        var result = await RenameAsync(new BlobRenameRequest { Url = SourceUrl, NewName = NewName });
+
+        var objectResult = result.Result.Should().BeOfType<ObjectResult>().Subject;
+        objectResult.StatusCode.Should().Be(StatusCodes.Status405MethodNotAllowed);
+        objectResult.Value.ToString().Should().Contain("refused").And.NotContain("C:\\").And.NotContain("Invalid path");
         _blobProvider.Verify(x => x.RemoveAsync(It.IsAny<string[]>()), Times.Never);
+    }
+
+    // A failure of the provider while checking, e.g. a storage SDK error, is a 500 with a body, not an unhandled exception.
+    [Fact]
+    public async Task RenameBlob_ProviderFailsWhileChecking_ReturnsServerErrorWithoutWriting()
+    {
+        SetupBlob(SourceUrl);
+        _blobProvider.Setup(x => x.SearchAsync(It.IsAny<string>(), It.IsAny<string>())).ThrowsAsync(new IOException(@"\fileservershare is unreachable"));
+
+        var result = await RenameAsync(new BlobRenameRequest { Url = SourceUrl, NewName = NewName });
+
+        var objectResult = result.Result.Should().BeOfType<ObjectResult>().Subject;
+        objectResult.StatusCode.Should().Be(StatusCodes.Status500InternalServerError);
+        objectResult.Value.ToString().Should().Contain("original is unchanged").And.NotContain("fileserver");
+        VerifyNothingWritten();
+    }
+
+    // The rename has happened once the source is removed: a failed read-back still answers with the renamed blob.
+    [Fact]
+    public async Task RenameBlob_ReadBackFails_StillReturnsTheRenamedBlob()
+    {
+        SetupCopyableSource();
+        _blobProvider
+            .Setup(x => x.RemoveAsync(new[] { SourceUrl }))
+            .Callback(() => _blobProvider.Setup(x => x.GetBlobInfoAsync(RenamedUrl)).ThrowsAsync(new IOException("timeout")))
+            .Returns(Task.CompletedTask);
+
+        var result = await RenameAsync(new BlobRenameRequest { Url = SourceUrl, NewName = NewName });
+
+        result.Result.Should().BeOfType<OkObjectResult>().Which.Value.Should().BeOfType<BlobInfo>().Which.Url.Should().Be(RenamedUrl);
     }
 
     private void SetupBlob(string url)
@@ -314,7 +368,7 @@ public class AssetsControllerRenameTests
     }
 
     private Task<ActionResult<BlobInfo>> RenameAsync(BlobRenameRequest request) =>
-        CreateController().RenameBlobAsync(request, new BlobRenameService(_blobProvider.Object, NullLogger<BlobRenameService>.Instance));
+        CreateController().RenameBlobAsync(request, new BlobRenameService(_blobProvider.Object, _fileExtensionService.Object, NullLogger<BlobRenameService>.Instance));
 
     private AssetsController CreateController() =>
         new(_blobProvider.Object, Mock.Of<IBlobUrlResolver>(), Options.Create(new PlatformOptions()), Mock.Of<IHttpClientFactory>())

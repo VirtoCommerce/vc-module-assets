@@ -619,6 +619,10 @@ export class AssetsClient extends AuthApiBase {
             return response.text().then((_responseText) => {
             return throwException("Not Found", status, _responseText, _headers);
             });
+        } else if (status === 405) {
+            return response.text().then((_responseText) => {
+            return throwException("Method Not Allowed", status, _responseText, _headers);
+            });
         } else if (status === 409) {
             return response.text().then((_responseText) => {
             return throwException("Conflict", status, _responseText, _headers);

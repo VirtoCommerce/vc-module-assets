@@ -17,7 +17,7 @@ public enum BlobRenameStatus
     NameTaken,
 
     /// <summary>
-    /// The blob provider refused the operation, e.g. a file extension that is not allowed.
+    /// A file extension that is not allowed, or another refusal of the blob provider (its details are logged).
     /// </summary>
     Refused,
 
@@ -30,6 +30,11 @@ public enum BlobRenameStatus
     /// The copy exists, but the original could not be removed.
     /// </summary>
     SourceNotRemoved,
+
+    /// <summary>
+    /// An unexpected error before anything was written; the original is unchanged. The details are logged.
+    /// </summary>
+    Failed,
 }
 
 public class BlobRenameResult
@@ -42,7 +47,8 @@ public class BlobRenameResult
     public BlobInfo Blob { get; set; }
 
     /// <summary>
-    /// The reason, safe to show to the caller: it carries no server paths.
+    /// The reason, safe to show to the caller: written by the service, never a provider's or an exception's message,
+    /// so it carries no server paths.
     /// </summary>
     public string Message { get; set; }
 }
