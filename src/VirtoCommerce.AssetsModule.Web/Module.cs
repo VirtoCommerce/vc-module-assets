@@ -9,6 +9,7 @@ using VirtoCommerce.AssetsModule.Data.PostgreSql;
 using VirtoCommerce.AssetsModule.Data.Repositories;
 using VirtoCommerce.AssetsModule.Data.Services;
 using VirtoCommerce.AssetsModule.Data.SqlServer;
+using VirtoCommerce.AssetsModule.Web.Http;
 using VirtoCommerce.Platform.Core.Modularity;
 using VirtoCommerce.Platform.Data.Extensions;
 using VirtoCommerce.Platform.Data.MySql.Extensions;
@@ -48,6 +49,9 @@ namespace VirtoCommerce.AssetsModule.Web
             serviceCollection.AddTransient<IAssetEntryService, AssetEntryService>();
             serviceCollection.AddTransient<IAssetEntrySearchService, AssetEntrySearchService>();
             serviceCollection.AddSingleton<IFileExtensionService, FileExtensionService>();
+            serviceCollection.AddTransient<IBlobRenameService, BlobRenameService>();
+
+            PublicAddressHttpClient.Register(serviceCollection);
         }
 
         public void PostInitialize(IApplicationBuilder appBuilder)

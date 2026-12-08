@@ -10,10 +10,13 @@ using Microsoft.AspNetCore.Http;
 using Microsoft.AspNetCore.Http.Features;
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.AspNetCore.WebUtilities;
+using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Options;
 using Microsoft.Net.Http.Headers;
 using VirtoCommerce.AssetsModule.Core.Assets;
+using VirtoCommerce.AssetsModule.Core.Services;
 using VirtoCommerce.AssetsModule.Web.Helpers;
+using VirtoCommerce.AssetsModule.Web.Http;
 using VirtoCommerce.AssetsModule.Web.Validators;
 using VirtoCommerce.Platform.Core;
 using VirtoCommerce.Platform.Core.Common;
@@ -43,6 +46,13 @@ namespace VirtoCommerce.AssetsModule.Web.Controllers
             _httpClientFactory = httpClientFactory;
         }
 
+        [NonAction]
+        [Obsolete("Use UploadAssetToLocalFileSystemAsync(IFileExtensionService), which applies the file extension policy.")]
+        public Task<ActionResult<BlobInfo[]>> UploadAssetToLocalFileSystemAsync()
+        {
+            return UploadAssetToLocalFileSystemAsync(HttpContext.RequestServices.GetRequiredService<IFileExtensionService>());
+        }
+
         /// <summary>
         /// This method used to upload files on local disk storage in special uploads folder
         /// </summary>
@@ -54,7 +64,11 @@ namespace VirtoCommerce.AssetsModule.Web.Controllers
         [DisableRequestSizeLimit]
         [Authorize(PlatformConstants.Security.Permissions.AssetCreate)]
         [UploadFile(AllowMultiple = false, Description = "Upload file to local disk storage in uploads folder", Required = true)]
-        public async Task<ActionResult<BlobInfo[]>> UploadAssetToLocalFileSystemAsync()
+        [ProducesResponseType(typeof(BlobInfo[]), StatusCodes.Status200OK)]
+        [ProducesResponseType(StatusCodes.Status400BadRequest)]
+        [ProducesResponseType(StatusCodes.Status405MethodNotAllowed)]
+        [ProducesResponseType(StatusCodes.Status409Conflict)]
+        public async Task<ActionResult<BlobInfo[]>> UploadAssetToLocalFileSystemAsync([FromServices] IFileExtensionService fileExtensionService)
         {
             var result = new List<BlobInfo>();
 
@@ -81,14 +95,16 @@ namespace VirtoCommerce.AssetsModule.Web.Controllers
                     var fileName = contentDisposition.FileName.Value;
                     var targetFilePath = GetSafeUploadFilePath(uploadPath, fileName);
 
-                    if (!Directory.Exists(uploadPath))
+                    if (!await fileExtensionService.IsExtensionAllowedAsync(targetFilePath))
                     {
-                        Directory.CreateDirectory(uploadPath);
+                        return new ObjectResult(new { Message = $"File extension '{Path.GetExtension(fileName)}' is not allowed." }) { StatusCode = StatusCodes.Status405MethodNotAllowed };
                     }
 
-                    await using (var targetStream = System.IO.File.Create(targetFilePath))
+                    // The upload folder is shared by every user and by the jobs that read files from it: a file that
+                    // is already there is never replaced.
+                    if (!await TryWriteNewFileAsync(targetFilePath, section.Body))
                     {
-                        await section.Body.CopyToAsync(targetStream);
+                        return Conflict(new { Message = $"A file or folder named '{fileName}' already exists in the upload folder." });
                     }
 
                     var blobInfo = AbstractTypeFactory<BlobInfo>.TryCreateInstance();
@@ -102,6 +118,41 @@ namespace VirtoCommerce.AssetsModule.Web.Controllers
             }
 
             return Ok(result.ToArray());
+        }
+
+        private static async Task<bool> TryWriteNewFileAsync(string filePath, Stream content)
+        {
+            if (Directory.Exists(filePath))
+            {
+                return false;
+            }
+
+            FileStream targetStream;
+            try
+            {
+                // CreateNew: a file that another request creates in the meantime is not replaced either.
+                targetStream = new FileStream(filePath, FileMode.CreateNew, FileAccess.Write);
+            }
+            catch (IOException) when (System.IO.File.Exists(filePath))
+            {
+                return false;
+            }
+
+            try
+            {
+                await using (targetStream)
+                {
+                    await content.CopyToAsync(targetStream);
+                }
+            }
+            catch
+            {
+                // A partial file would block every later upload of this name.
+                System.IO.File.Delete(filePath);
+                throw;
+            }
+
+            return true;
         }
 
         /// <summary>
@@ -167,7 +218,7 @@ namespace VirtoCommerce.AssetsModule.Web.Controllers
                 {
                     var fileName = name ?? HttpUtility.UrlDecode(Path.GetFileName(url));
                     var fileUrl = UrlHelpers.Combine(folderUrl ?? "", Uri.EscapeDataString(fileName));
-                    var client = _httpClientFactory.CreateClient();
+                    var client = _httpClientFactory.CreateClient(PublicAddressHttpClient.Name);
                     await using var remoteStream = await client.GetStreamAsync(url);
                     await using var blobStream = await _blobProvider.OpenWriteAsync(fileUrl);
 
@@ -212,7 +263,11 @@ namespace VirtoCommerce.AssetsModule.Web.Controllers
             }
             catch (HttpRequestException ex)
             {
-                return new ObjectResult(new { ex.Message }) { StatusCode = (int)ex.StatusCode };
+                // A refused or failed connection carries no status code. What the connection or the remote server
+                // reported is not returned: it can name hosts and ports the caller did not ask for.
+                return ex.StatusCode is { } statusCode
+                    ? new ObjectResult(new { Message = $"The remote server answered {(int)statusCode}." }) { StatusCode = (int)statusCode }
+                    : BadRequest(new { Message = "The file could not be downloaded. Files are downloaded from public hosts only." });
             }
             catch (PlatformException exc)
             {
@@ -282,6 +337,44 @@ namespace VirtoCommerce.AssetsModule.Web.Controllers
 
             await _blobProvider.CreateFolderAsync(folder);
             return NoContent();
+        }
+
+        /// <summary>
+        /// Rename a blob within its own folder
+        /// </summary>
+        /// <param name="request">The blob url and its new file name</param>
+        /// <param name="renameService">Performs the rename; the response carries no server paths</param>
+        /// <returns>The renamed blob</returns>
+        [HttpPost]
+        [Route("rename")]
+        // A rename writes a new blob and removes the original: the permissions of an upload and of a delete, both.
+        [Authorize(PlatformConstants.Security.Permissions.AssetCreate)]
+        [Authorize(PlatformConstants.Security.Permissions.AssetDelete)]
+        [ProducesResponseType(typeof(BlobInfo), StatusCodes.Status200OK)]
+        [ProducesResponseType(StatusCodes.Status400BadRequest)]
+        [ProducesResponseType(StatusCodes.Status404NotFound)]
+        [ProducesResponseType(StatusCodes.Status409Conflict)]
+        [ProducesResponseType(StatusCodes.Status405MethodNotAllowed)]
+        [ProducesResponseType(StatusCodes.Status500InternalServerError)]
+        public async Task<ActionResult<BlobInfo>> RenameBlobAsync([FromBody] BlobRenameRequest request, [FromServices] IBlobRenameService renameService)
+        {
+            if (request is null)
+            {
+                return BadRequest(new { Message = "The rename request is empty." });
+            }
+
+            var result = await renameService.RenameAsync(request);
+
+            return result.Status switch
+            {
+                BlobRenameStatus.Renamed => Ok(result.Blob),
+                BlobRenameStatus.Invalid => BadRequest(new { result.Message }),
+                BlobRenameStatus.NotFound => NotFound(new { result.Message }),
+                BlobRenameStatus.NameTaken => Conflict(new { result.Message }),
+                // As an upload answers a provider's refusal, e.g. a file extension that is not allowed.
+                BlobRenameStatus.Refused => new ObjectResult(new { result.Message }) { StatusCode = StatusCodes.Status405MethodNotAllowed },
+                _ => StatusCode(StatusCodes.Status500InternalServerError, new { result.Message }),
+            };
         }
     }
 }
