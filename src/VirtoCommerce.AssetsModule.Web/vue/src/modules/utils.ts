@@ -1,5 +1,5 @@
 import { reactive } from "vue";
-import { notification, parseError, readableSize, usePopup } from "@vc-shell/framework";
+import { absoluteUrl, downloadFile, notification, parseError, readableSize, usePopup } from "@vc-shell/framework";
 import { useI18n } from "vue-i18n";
 import PromptPopup from "./components/PromptPopup.vue";
 import type { BlobEntry } from "../api_client/virtocommerce.assets";
@@ -19,12 +19,7 @@ export function previewUrl(a: Asset) {
 }
 
 export function download(a: Asset) {
-  const link = document.createElement("a");
-  link.href = a.url ?? "";
-  link.download = a.name || "download";
-  document.body.appendChild(link);
-  link.click();
-  link.remove();
+  downloadFile({ url: absoluteUrl(a.url ?? ""), name: a.name || "download" });
 }
 
 export function useAssetActions() {
