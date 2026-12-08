@@ -28,7 +28,7 @@ namespace VirtoCommerce.AssetsModule.Web.Controllers
         /// <returns></returns>
         [HttpPost]
         [Route("search")]
-        [Authorize(PlatformConstants.Security.Permissions.AssetAccess)]
+        [Authorize(PlatformConstants.Security.Permissions.AssetRead)]
         public async Task<ActionResult<AssetEntrySearchResult>> Search([FromBody] AssetEntrySearchCriteria criteria)
         {
             var result = await _assetSearchService.SearchAsync(criteria);
