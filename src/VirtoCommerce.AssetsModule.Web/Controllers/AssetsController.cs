@@ -243,7 +243,6 @@ namespace VirtoCommerce.AssetsModule.Web.Controllers
                         {
                             var fileName = contentDisposition.FileName.Value;
                             var targetFilePath = UrlHelpers.Combine(folderUrl ?? "", Uri.EscapeDataString(fileName));
-                            var rawTargetFilePath = UrlHelpers.Combine(folderUrl ?? "", fileName);
 
                             await using (var targetStream = await _blobProvider.OpenWriteAsync(targetFilePath))
                             {
@@ -253,7 +252,9 @@ namespace VirtoCommerce.AssetsModule.Web.Controllers
                             var blobInfo = AbstractTypeFactory<BlobInfo>.TryCreateInstance();
                             blobInfo.Name = fileName;
                             blobInfo.RelativeUrl = targetFilePath;
-                            blobInfo.Url = _urlResolver.GetAbsoluteUrl(rawTargetFilePath);
+                            // The url the blob was written through. The resolver keeps its escapes: given the raw
+                            // name, it would read '%XX', '#', '?' and '\' in it as url syntax and name another blob.
+                            blobInfo.Url = _urlResolver.GetAbsoluteUrl(targetFilePath);
                             blobInfo.ContentType = MimeTypeResolver.ResolveContentType(fileName);
                             blobInfo.Size = contentDisposition.Size ?? 0;
                             result.Add(blobInfo);
