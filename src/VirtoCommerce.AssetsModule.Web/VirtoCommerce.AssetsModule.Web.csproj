@@ -18,7 +18,7 @@
   </ItemGroup>
   <ItemGroup>
     <PackageReference Include="Swashbuckle.AspNetCore.SwaggerGen" Version="10.2.3" />
-    <PackageReference Include="VirtoCommerce.Platform.Security" Version="3.1117.0" />
+    <PackageReference Include="VirtoCommerce.Platform.Security" Version="3.1113.0" />
   </ItemGroup>
   <ItemGroup>
     <ProjectReference Include="..\VirtoCommerce.AssetsModule.Core\VirtoCommerce.AssetsModule.Core.csproj" />
