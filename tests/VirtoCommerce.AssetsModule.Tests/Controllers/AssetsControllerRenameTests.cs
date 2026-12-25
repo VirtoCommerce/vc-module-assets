@@ -104,6 +104,49 @@ public class AssetsControllerRenameTests
         VerifyNothingWritten();
     }
 
+    // The admin renames a file by its listed url, which on a SAS connection of the Azure blob provider carries the
+    // token, its signature often with an encoded '/', refused before as a hidden folder step.
+    [Theory]
+    [InlineData("?sv=2022-11-02&sp=rwdl&sig=a%2Fb%3D")]
+    [InlineData("?sv=2022-11-02&sig=c2ln&se=2099-01-01T00%3A00%3A00Z")]
+    public async Task RenameBlob_SourceUrlWithASasToken_RenamesTheFileItsPathNames(string token)
+    {
+        SetupCopyableSource();
+
+        var result = await RenameAsync(new BlobRenameRequest { Url = SourceUrl + token, NewName = NewName });
+
+        result.Result.Should().BeOfType<OkObjectResult>();
+        _blobProvider.Verify(x => x.RemoveAsync(new[] { SourceUrl }), Times.Once);
+        _blobProvider.Verify(x => x.OpenReadAsync(It.Is<string>(url => url.Contains('?'))), Times.Never);
+    }
+
+    // The file system provider lists a folder with its name unescaped: a '#' or '?' in it is part of the path.
+    [Theory]
+    [InlineData("https://host/assets/C# docs")]
+    [InlineData("https://host/assets/a?b")]
+    public async Task RenameBlob_FolderNamedWithAHashOrAQuestionMark_RenamesInThatFolder(string folderUrl)
+    {
+        var sourceUrl = $"{folderUrl}/old.png";
+        _blobProvider.Setup(x => x.GetBlobInfoAsync(sourceUrl)).ReturnsAsync(new BlobInfo { Url = sourceUrl });
+        _blobProvider.Setup(x => x.OpenReadAsync(sourceUrl)).ReturnsAsync(() => new MemoryStream());
+        _blobProvider.Setup(x => x.OpenWriteAsync($"{folderUrl}/new%20name.png")).ReturnsAsync(() => new MemoryStream());
+
+        var result = await RenameAsync(new BlobRenameRequest { Url = sourceUrl, NewName = NewName });
+
+        result.Result.Should().BeOfType<OkObjectResult>();
+        _blobProvider.Verify(x => x.RemoveAsync(new[] { sourceUrl }), Times.Once);
+    }
+
+    // With the token the url did not end with '/', and passed for a file
+    [Fact]
+    public async Task RenameBlob_FolderUrlWithASasToken_ReturnsBadRequestWithoutWriting()
+    {
+        var result = await RenameAsync(new BlobRenameRequest { Url = "https://host/assets/catalog/?sv=2022-11-02&sp=rwdl&sig=c2ln", NewName = NewName });
+
+        result.Result.Should().BeOfType<BadRequestObjectResult>();
+        VerifyNothingWritten();
+    }
+
     [Fact]
     public async Task RenameBlob_CopyFails_RemovesThePartialCopyAndKeepsTheSource()
     {

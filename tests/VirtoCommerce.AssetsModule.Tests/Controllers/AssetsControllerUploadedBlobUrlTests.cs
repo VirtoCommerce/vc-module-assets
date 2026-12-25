@@ -48,6 +48,8 @@ public class AssetsControllerUploadedBlobUrlTests
     [
         ("catalog", "/assets/catalog/"),
         ("https://store.example/catalog", "/catalog/"),
+        // As the Azure blob provider lists a folder on a SAS connection, and the Admin Shell uploads to it
+        ("https://store.example/catalog/?sv=2022-11-02&sp=rwdl&sig=a%2Fb%3D", "/catalog/"),
     ];
 
     private string _writtenUrl;
@@ -92,6 +94,29 @@ public class AssetsControllerUploadedBlobUrlTests
         var result = await CreateController(httpClientFactory.Object).UploadAssetAsync(folderUrl, "https://files.example/logo.png", fileName);
 
         AssertAnswersTheBlobItWrote(result, folderPath, fileName);
+    }
+
+    // A SAS token of the Azure blob provider is dropped from a listed folder url, so the name is not appended after
+    // it. A '#' or '?' in a folder name the file system provider lists unescaped is kept, and so is an empty last
+    // segment, which UrlHelperExtensions.Combine would trim.
+    [Theory]
+    [InlineData("https://acc.blob.core.windows.net/c/f/?sv=2022-11-02&sp=rwdl&sig=a%2Fb%3D", "https://acc.blob.core.windows.net/c/f/a%20b.png")]
+    [InlineData("https://acc.blob.core.windows.net/c/f//?sv=2022-11-02&sig=c2ln", "https://acc.blob.core.windows.net/c/f//a%20b.png")]
+    [InlineData("https://acc.blob.core.windows.net/c/f//", "https://acc.blob.core.windows.net/c/f//a%20b.png")]
+    [InlineData("https://host/assets/C# docs", "https://host/assets/C# docs/a%20b.png")]
+    [InlineData("https://host/assets/a?b", "https://host/assets/a?b/a%20b.png")]
+    [InlineData("https://host/assets/a?b=c", "https://host/assets/a?b=c/a%20b.png")]
+    [InlineData("catalog/?sig=c2ln", "catalog/?sig=c2ln/a%20b.png")]
+    [InlineData(null, "/a%20b.png")]
+    public async Task UploadAsset_ListedFolderUrl_WritesTheFileIntoThatFolder(string folderUrl, string expectedUrl)
+    {
+        var controller = CreateController(Mock.Of<IHttpClientFactory>());
+        controller.HttpContext.Request.ContentType = $"multipart/form-data; boundary={Boundary}";
+        controller.HttpContext.Request.Body = BuildMultipartBody("a b.png");
+
+        await controller.UploadAssetAsync(folderUrl);
+
+        _writtenUrl.Should().Be(expectedUrl);
     }
 
     private void AssertAnswersTheBlobItWrote(ActionResult<BlobInfo[]> result, string folderPath, string fileName)

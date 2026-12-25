@@ -15,6 +15,7 @@ using Microsoft.Extensions.Options;
 using Microsoft.Net.Http.Headers;
 using VirtoCommerce.AssetsModule.Core.Assets;
 using VirtoCommerce.AssetsModule.Core.Services;
+using VirtoCommerce.AssetsModule.Data.Services;
 using VirtoCommerce.AssetsModule.Web.Helpers;
 using VirtoCommerce.AssetsModule.Web.Http;
 using VirtoCommerce.AssetsModule.Web.Validators;
@@ -188,6 +189,21 @@ namespace VirtoCommerce.AssetsModule.Web.Controllers
         }
 
         /// <summary>
+        /// The url to write an uploaded file to: its escaped name in the folder. A SAS token, with which the Azure Blob
+        /// provider lists a folder on a SAS connection, is dropped first: the name would follow it, the url would still
+        /// name the folder, and the file would be written as the folder's own blob. Every '/' at the end of the folder
+        /// url is kept, so a file uploaded into <c>f//</c>, the folder a blob named <c>f//a.png</c> is listed in, is
+        /// written there and not into <c>f/</c>.
+        /// </summary>
+        private static string GetUploadedFileUrl(string folderUrl, string fileName)
+        {
+            var folder = BlobUrl.WithoutSasToken(folderUrl) ?? "";
+            var escapedName = Uri.EscapeDataString(fileName);
+
+            return folder.EndsWith('/') ? folder + escapedName : UrlHelpers.Combine(folder, escapedName);
+        }
+
+        /// <summary>
         /// Upload assets to the folder
         /// </summary>
         /// <remarks>
@@ -217,7 +233,7 @@ namespace VirtoCommerce.AssetsModule.Web.Controllers
                 if (url != null)
                 {
                     var fileName = name ?? HttpUtility.UrlDecode(Path.GetFileName(url));
-                    var fileUrl = UrlHelpers.Combine(folderUrl ?? "", Uri.EscapeDataString(fileName));
+                    var fileUrl = GetUploadedFileUrl(folderUrl, fileName);
                     var client = _httpClientFactory.CreateClient(PublicAddressHttpClient.Name);
                     await using var remoteStream = await client.GetStreamAsync(url);
                     await using var blobStream = await _blobProvider.OpenWriteAsync(fileUrl);
@@ -242,7 +258,7 @@ namespace VirtoCommerce.AssetsModule.Web.Controllers
                         if (hasContentDispositionHeader && MultipartRequestHelper.HasFileContentDisposition(contentDisposition))
                         {
                             var fileName = contentDisposition.FileName.Value;
-                            var targetFilePath = UrlHelpers.Combine(folderUrl ?? "", Uri.EscapeDataString(fileName));
+                            var targetFilePath = GetUploadedFileUrl(folderUrl, fileName);
 
                             await using (var targetStream = await _blobProvider.OpenWriteAsync(targetFilePath))
                             {
@@ -364,6 +380,9 @@ namespace VirtoCommerce.AssetsModule.Web.Controllers
                 return BadRequest(new { Message = "The rename request is empty." });
             }
 
+            // The url as listed may carry the SAS token of the Azure Blob provider's connection. Checked with it, a
+            // signature with an encoded '/' was refused as a hidden folder step, and a folder url passed as a file.
+            request.Url = BlobUrl.WithoutSasToken(request.Url);
             var result = await renameService.RenameAsync(request);
 
             return result.Status switch
